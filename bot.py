@@ -152,6 +152,13 @@ def init_db():
             )
         """)
 
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS settings (
+            key TEXT PRIMARY KEY,
+            value TEXT
+        )
+    """)
+
     conn.commit()
 
     # Eslatma kutayotgan yozuvlar xotirada turadi,
@@ -1249,6 +1256,346 @@ async def reminder_job(
             print("REMINDER ERROR:", error, flush=True)
 
 
+
+# =========================
+# GURUH: qo'shildi xabarlarini o'chirish va kunlik eslatma
+# =========================
+
+GROUP_REMINDER_HOUR = 10   # har kuni soat 10:00 (Toshkent)
+
+
+def get_setting(key):
+    conn = get_db()
+    row = conn.execute(
+        "SELECT value FROM settings WHERE key = ?", (key,)
+    ).fetchone()
+    conn.close()
+    return dict(row)["value"] if row else None
+
+
+def set_setting(key, value):
+    conn = get_db()
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?, ?) "
+        "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        (key, str(value)),
+    )
+    conn.commit()
+    conn.close()
+
+
+def remember_group(chat_id):
+    """Guruh ID sini saqlab qo'yadi, eslatma shu guruhga boradi."""
+    try:
+        if get_setting("group_chat_id") != str(chat_id):
+            set_setting("group_chat_id", chat_id)
+            print("GROUP SAVED:", chat_id, flush=True)
+    except Exception as error:
+        print("GROUP SAVE ERROR:", error, flush=True)
+
+
+async def delete_service_message(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+    """'... guruhga qo'shildi' va 'guruhni tark etdi' xabarlarini o'chiradi."""
+    message = update.effective_message
+    if not message:
+        return
+
+    remember_group(message.chat_id)
+
+    try:
+        await message.delete()
+    except Exception as error:
+        # Bot guruhda admin bo'lmasa o'chira olmaydi
+        print("DELETE ERROR:", error, flush=True)
+
+
+async def track_group(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+    """Guruhdagi har qanday xabardan guruh ID sini eslab qoladi."""
+    if update.effective_chat:
+        remember_group(update.effective_chat.id)
+
+
+GROUP_REMINDERS = [
+    (
+        "🌿 Assalomu alaykum, aziz a’zolar!\n\n"
+        "Rasululloh ﷺ: «Davolanadigan narsalaringizning eng yaxshisi — hijomadir», "
+        "deganlar (Buxoriy, Muslim).\n\n"
+        "🩸 Hijoma + zaytunli massaj — 300 000 so‘m\n\n"
+        "📅 Qabulga yozilish: @Shafran_hijoma_bot\n"
+        "📞 +998 94 504 09 18"
+    ),
+    (
+        "🌷 Bugun o‘zingizga g‘amxo‘rlik qiling!\n\n"
+        "Bosh og‘rig‘i, bel va bo‘yin og‘rig‘i, charchoq, qon bosimi — "
+        "hijoma tanani yengillashtirishga yordam beradi.\n\n"
+        "🩸 Hijoma — 300 000 so‘m\n"
+        "🪱 Zuluk — donasi 50 000 so‘m\n"
+        "💆 Massajlar — 60 000 so‘mdan\n\n"
+        "📅 Yozilish: @Shafran_hijoma_bot\n"
+        "📞 +998 94 504 09 18"
+    ),
+    (
+        "⏰ Eslatma: qabulga oldindan yoziling!\n\n"
+        "Navbat kutib o‘tirmaslik uchun qulay kun va vaqtni botdan "
+        "1 daqiqada band qiling.\n\n"
+        "📅 @Shafran_hijoma_bot\n"
+        "📍 Toshkent, General Uzoqov ko‘chasi, 32\n"
+        "🕐 Dushanba–Shanba: 09:00–17:00"
+    ),
+    (
+        "🤍 Hijoma — sunnat amal.\n\n"
+        "Uni niyat bilan qildirgan inson ham sog‘lig‘iga, ham savobga "
+        "erishadi. Shifo Allohdan.\n\n"
+        "🩸 Hijoma + zaytunli massaj — 300 000 so‘m\n"
+        "✨ Yuz hijomasi + yengil chiska — 450 000 so‘m\n"
+        "🧠 Boshda hijoma — 200 000 so‘m\n\n"
+        "📅 Yozilish: @Shafran_hijoma_bot\n"
+        "📞 +998 94 504 09 18"
+    ),
+    (
+        "🌿 Hijomadan oldin bilib qo‘ying:\n\n"
+        "✔️ Muolajadan 2–3 soat oldin og‘ir ovqat yemang\n"
+        "✔️ Homiladorlik, kamqonlik yoki qon suyultiruvchi dori "
+        "ichayotgan bo‘lsangiz, oldindan ayting\n"
+        "✔️ Muolajadan keyin dam oling, ko‘p suv iching\n\n"
+        "📅 Yozilish: @Shafran_hijoma_bot\n"
+        "📞 +998 94 504 09 18"
+    ),
+    (
+        "💆 Charchoq va og‘riqdan qutuling!\n\n"
+        "Bo‘yin massaji — 90 000 so‘m\n"
+        "Relax massaj — 300 000 so‘m\n"
+        "Obshiy massaj — 400 000 so‘m\n"
+        "Asalli massaj — 150 000 so‘m\n\n"
+        "📅 Yozilish: @Shafran_hijoma_bot\n"
+        "📞 +998 94 504 09 18"
+    ),
+]
+
+
+# ---------- Bugungi bo'sh vaqtlar ----------
+
+def free_slots_today():
+    now = datetime.now(TASHKENT_TZ)
+    today = now.strftime("%Y-%m-%d")
+    future = []
+    for slot in get_time_slots():
+        h, m = map(int, slot.split(":"))
+        if h * 60 + m > now.hour * 60 + now.minute + 30:
+            future.append(slot)
+    free = [slot for slot in future if not is_time_booked(today, slot)]
+    return future, free
+
+
+def free_slots_text():
+    try:
+        future, slots = free_slots_today()
+    except Exception as error:
+        print("FREE SLOTS ERROR:", error, flush=True)
+        return ""
+    if not future:
+        return ""
+    if not slots:
+        return "\n\n📌 Bugungi joylar to‘ldi. Ertangi kunga yozilishingiz mumkin."
+    return "\n\n🟢 Bugun bo‘sh vaqtlar: " + ", ".join(slots[:8])
+
+
+# ---------- Hijoma sunnat kunlari (hijriy 17, 19, 21) ----------
+
+def hijri_day():
+    try:
+        from hijridate import Gregorian
+        d = datetime.now(TASHKENT_TZ).date()
+        return Gregorian(d.year, d.month, d.day).to_hijri().day
+    except Exception as error:
+        print("HIJRI ERROR:", error, flush=True)
+        return None
+
+
+def sunnah_text():
+    day = hijri_day()
+    if day in (16, 18, 20):
+        return (
+            "🌙 ERTAGA — HIJOMA UCHUN SUNNAT KUN!\n\n"
+            f"Ertaga hijriy oyning {day + 1}-kuni. Rasululloh ﷺ hijomani "
+            "hijriy oyning 17, 19 va 21-kunlari qilishni tavsiya qilganlar "
+            "(Abu Dovud, Termiziy).\n\n"
+            "Sunnat kunlarida joylar tez to‘ladi — hoziroq yoziling!\n\n"
+            "🩸 Hijoma + zaytunli massaj — 300 000 so‘m\n"
+            "📅 Yozilish: @Shafran_hijoma_bot\n"
+            "📞 +998 94 504 09 18"
+        )
+    if day in (17, 19, 21):
+        return (
+            f"🌙 BUGUN — HIJRIY OYNING {day}-KUNI, HIJOMA UCHUN SUNNAT KUN!\n\n"
+            "Sunnatni tiriltirish niyatida hijoma qildiring. Shifo Allohdan 🤍\n\n"
+            "🩸 Hijoma + zaytunli massaj — 300 000 so‘m\n"
+            "📅 Yozilish: @Shafran_hijoma_bot\n"
+            "📞 +998 94 504 09 18"
+        )
+    return None
+
+
+async def send_group_reminder(context: ContextTypes.DEFAULT_TYPE):
+    now = datetime.now(TASHKENT_TZ)
+
+    # Yakshanba dam olish kuni — eslatma yuborilmaydi
+    if now.weekday() == 6:
+        return
+
+    chat_id = get_setting("group_chat_id") or os.getenv("GROUP_CHAT_ID")
+    if not chat_id:
+        print("GROUP REMINDER: guruh hali aniqlanmagan", flush=True)
+        return
+
+    # Kechagi eslatmani o'chiramiz, guruh to'lib ketmasin
+    old_id = get_setting("last_reminder_msg_id")
+    if old_id:
+        try:
+            await context.bot.delete_message(chat_id=chat_id, message_id=int(old_id))
+        except Exception as error:
+            print("OLD REMINDER DELETE ERROR:", error, flush=True)
+
+    text = sunnah_text() or GROUP_REMINDERS[
+        now.timetuple().tm_yday % len(GROUP_REMINDERS)
+    ]
+    text += free_slots_text()
+
+    try:
+        sent = await context.bot.send_message(chat_id=chat_id, text=text)
+        set_setting("last_reminder_msg_id", sent.message_id)
+        set_setting("last_reminder_date", now.strftime("%Y-%m-%d"))
+    except Exception as error:
+        print("GROUP REMINDER ERROR:", error, flush=True)
+
+
+async def group_reminder_check(context: ContextTypes.DEFAULT_TYPE):
+    """Har 5 daqiqada tekshiradi: bugun eslatma ketganmi? Bot qayta ishga
+    tushsa ham eslatma o'tkazib yuborilmaydi va ikki marta ketmaydi."""
+    now = datetime.now(TASHKENT_TZ)
+    if now.hour < GROUP_REMINDER_HOUR or now.hour >= 20:
+        return
+    if get_setting("last_reminder_date") == now.strftime("%Y-%m-%d"):
+        return
+    await send_group_reminder(context)
+
+
+async def eslatma_command(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+):
+    """/eslatma — admin guruhda yozsa, eslatma darhol yuboriladi (sinov uchun)."""
+    if not is_admin(update.effective_user.id):
+        return
+
+    chat = update.effective_chat
+    if chat.type in ("group", "supergroup"):
+        remember_group(chat.id)
+        try:
+            await update.message.delete()
+        except Exception:
+            pass
+
+    set_setting("last_reminder_date", "")
+    await send_group_reminder(context)
+
+
+
+
+# ---------- Muolajadan keyin fikr so'rash ----------
+
+async def feedback_job(context: ContextTypes.DEFAULT_TYPE):
+    """Kecha qabulda bo'lganlarga ertasi kuni soat 11:00 dan keyin bir marta yoziladi."""
+    now = datetime.now(TASHKENT_TZ)
+    if now.hour < 11 or now.hour >= 20:
+        return
+    today = now.strftime("%Y-%m-%d")
+    if get_setting("last_feedback_date") == today:
+        return
+    set_setting("last_feedback_date", today)
+
+    yesterday = (now - timedelta(days=1)).strftime("%Y-%m-%d")
+    conn = get_db()
+    rows = conn.execute(
+        "SELECT user_id, name, service FROM bookings WHERE booking_date = ?",
+        (yesterday,),
+    ).fetchall()
+    conn.close()
+
+    sent = set()
+    for row in rows:
+        row = dict(row)
+        if row["user_id"] in sent:
+            continue
+        sent.add(row["user_id"])
+        try:
+            await context.bot.send_message(
+                chat_id=row["user_id"],
+                text=(
+                    f"🌷 Assalomu alaykum, {row['name']}!\n\n"
+                    f"Kecha «{row['service']}» muolajasini oldingiz. "
+                    "O‘zingizni qanday his qilyapsiz?\n\n"
+                    "Fikringizni shu yerga yozib qoldiring — biz uchun juda muhim 🤍\n\n"
+                    "Keyingi muolajaga yozilish uchun «📅 Qabulga yozilish» tugmasini bosing."
+                ),
+            )
+        except Exception as error:
+            print("FEEDBACK ERROR:", error, flush=True)
+
+
+# ---------- Guruhda reklama va havolalarni o'chirish ----------
+
+ADMIN_CACHE = {}
+
+
+async def is_group_admin(context, chat_id, user_id):
+    key = (chat_id, user_id)
+    cached = ADMIN_CACHE.get(key)
+    if cached and cached[1] > datetime.now():
+        return cached[0]
+    try:
+        member = await context.bot.get_chat_member(chat_id, user_id)
+        result = member.status in ("administrator", "creator")
+    except Exception:
+        result = False
+    ADMIN_CACHE[key] = (result, datetime.now() + timedelta(minutes=30))
+    return result
+
+
+async def anti_spam(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    message = update.effective_message
+    if not message:
+        return
+
+    has_link = any(
+        e.type in ("url", "text_link", "mention")
+        for e in tuple(message.entities or ()) + tuple(message.caption_entities or ())
+    )
+    is_forward = message.forward_origin is not None
+    if not (has_link or is_forward):
+        return
+
+    # Guruh nomidan yoki kanal orqali adminlar yozgan bo'lsa tegmaymiz
+    if message.sender_chat and message.sender_chat.id == message.chat_id:
+        return
+    user = message.from_user
+    if not user or user.is_bot and user.id == context.bot.id:
+        return
+    if is_admin(user.id) or await is_group_admin(context, message.chat_id, user.id):
+        return
+
+    try:
+        await message.delete()
+    except Exception as error:
+        print("ANTISPAM DELETE ERROR:", error, flush=True)
+
+
 # =========================
 # QOLGAN MENYU
 # =========================
@@ -1312,6 +1659,26 @@ async def menu(
         context.user_data.clear()
 
         await start(update, context)
+
+    else:
+        # Mijozning fikri yoki savoli adminga yuboriladi
+        if ADMIN_CHAT_ID and not is_admin(update.effective_user.id):
+            user = update.effective_user
+            try:
+                await context.bot.send_message(
+                    chat_id=ADMIN_CHAT_ID,
+                    text=(
+                        "💬 MIJOZDAN XABAR\n\n"
+                        f"👤 {user.full_name}"
+                        + (f" (@{user.username})" if user.username else "")
+                        + f"\n🆔 {user.id}\n\n{text}"
+                    ),
+                )
+                await update.message.reply_text(
+                    "🤍 Rahmat! Xabaringiz adminga yetkazildi."
+                )
+            except Exception as error:
+                print("FORWARD ERROR:", error, flush=True)
 
 
 # =========================
@@ -1380,7 +1747,8 @@ def main():
     app.add_handler(
         CommandHandler(
             "start",
-            start
+            start,
+            filters=filters.ChatType.PRIVATE
         )
     )
 
@@ -1390,6 +1758,42 @@ def main():
             "admin",
             admin_panel
         )
+    )
+
+    # GURUH: qo'shildi / chiqdi xabarlarini o'chirish
+    app.add_handler(
+        MessageHandler(
+            filters.ChatType.GROUPS
+            & (filters.StatusUpdate.NEW_CHAT_MEMBERS
+               | filters.StatusUpdate.LEFT_CHAT_MEMBER),
+            delete_service_message
+        )
+    )
+
+    # GURUH: sinov uchun eslatma
+    app.add_handler(
+        CommandHandler(
+            "eslatma",
+            eslatma_command
+        )
+    )
+
+    # GURUH: begona reklama va havolalarni o'chirish
+    app.add_handler(
+        MessageHandler(
+            filters.ChatType.GROUPS & ~filters.StatusUpdate.ALL,
+            anti_spam
+        ),
+        group=2
+    )
+
+    # GURUH ID sini eslab qolish
+    app.add_handler(
+        MessageHandler(
+            filters.ChatType.GROUPS,
+            track_group
+        ),
+        group=1
     )
 
     # CALLBACK
@@ -1402,7 +1806,7 @@ def main():
     # CONTACT
     app.add_handler(
         MessageHandler(
-            filters.CONTACT,
+            filters.CONTACT & filters.ChatType.PRIVATE,
             handle_phone
         )
     )
@@ -1410,7 +1814,7 @@ def main():
     # TEXT
     app.add_handler(
         MessageHandler(
-            filters.TEXT & ~filters.COMMAND,
+            filters.TEXT & ~filters.COMMAND & filters.ChatType.PRIVATE,
             handle_booking_text
         )
     )
@@ -1421,6 +1825,18 @@ def main():
             reminder_job,
             interval=60,
             first=10
+        )
+
+        app.job_queue.run_repeating(
+            group_reminder_check,
+            interval=300,
+            first=30
+        )
+
+        app.job_queue.run_repeating(
+            feedback_job,
+            interval=600,
+            first=60
         )
 
     # RUN
